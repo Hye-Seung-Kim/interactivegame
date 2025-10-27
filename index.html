@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>바퀴벌레 잡기 게임</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
+  <style>
+    body{
+      margin:0; padding:0; display:flex; justify-content:center; align-items:center;
+      min-height:100vh; background:#2a2a2a; font-family:Arial, sans-serif; overflow:hidden;
+    }
+    #score{
+      position:fixed; top:20px; left:20px; color:#fff; font-size:28px; font-weight:700;
+      z-index:100; text-shadow:2px 2px 4px rgba(0,0,0,0.8); user-select:none;
+    }
+    #instructions{
+      position:fixed; top:60px; left:20px; color:#ccc; font-size:14px; z-index:100; user-select:none;
+    }
+    /* 손 이미지를 HTML로 직접 표시 */
+    #hand-overlay {
+      position: fixed;
+      pointer-events: none;
+      z-index: 50;
+      transform-origin: center center;
+      will-change: transform;
+    }
+  </style>
+</head>
+<body>
+  <div id="score">Cockroaches Caught: 0</div>
+  <div id="instructions">Slap the cockroaches with your hand!</div>
+  <img id="hand-overlay" src="hand.png" style="display:none;">
+
+  <script>
+    /* ============== 옵션 ============== */
+    const HAND_SCALE = 0.45;
+    const ROACH_SCALE = 0.15;  // 바퀴벌레 이미지 크기
+
+    /* ============== 전역 ============== */
+    let cockroaches = [], particles = [];
+    let score = 0;
+
+    // 손 상태
+    let handX = 0, handY = 0, targetX = 0, targetY = 0;
+    let handRotZ = 0, targetRotZ = 0;
+    let isClicking = false, clickAnim = 0;
+
+    // 타겟 포인트 (손바닥 끝)
+    let hitX = 0, hitY = 0;
+
+    // HTML 손 엘리먼트
+    let handElement;
+    let handImageLoaded = false;
+
+    // 바퀴벌레 이미지
+    let roachImg, roachImgLoaded = false;
+
+    /* ============== preload ============== */
+    function preload(){
+      // 바퀴벌레 이미지 로드
+      roachImg = loadImage('roach.png', 
+        () => { 
+          roachImgLoaded = true; 
+          console.log('바퀴벌레 이미지 로드 성공:', roachImg.width, 'x', roachImg.height);
+        },
+        () => { 
+          console.warn('roach.png를 찾지 못했습니다. 기본 모양 사용'); 
+        }
+      );
+    }
+
+    /* ============== setup ============== */
+    function setup(){
+      createCanvas(windowWidth, windowHeight, WEBGL);
+      noCursor();
+      
+      // HTML 손 엘리먼트 설정
+      handElement = document.getElementById('hand-overlay');
+      
+      // 이미지 로드 확인
+      if (handElement.complete && handElement.naturalHeight !== 0) {
+        handImageLoaded = true;
+        handElement.style.display = 'block';
+        console.log('손 이미지 로드 완료');
+      } else {
+        handElement.onload = () => {
+          handImageLoaded = true;
+          handElement.style.display = 'block';
+          console.log('손 이미지 로드 완료');
+        };
+        handElement.onerror = () => {
+          console.error('hand.png 로드 실패!');
+        };
+      }
+      
+      // 초기 마우스 위치
+      targetX = mouseX;
+      targetY = mouseY;
+      handX = mouseX;
+      handY = mouseY;
+      
+      for (let i = 0; i < 5; i++) spawnCockroach();
+    }
+    
+    function windowResized(){ 
+      resizeCanvas(windowWidth, windowHeight); 
+    }
+
+    /* ============== draw ============== */
+    function draw(){
+      background(45, 42, 38);
+
+      // 3D 라이트
+      ambientLight(100);
+      pointLight(255, 255, 255, 200, -200, 500);
+      directionalLight(220, 220, 220, 0.5, 0.5, -1);
+
+      // 손 이징
+      const easing = 0.25;
+      handX += (targetX - handX) * easing;
+      handY += (targetY - handY) * easing;
+
+      // 회전 이징
+      const dx = targetX - handX;
+      targetRotZ = dx * 0.0015;
+      handRotZ += (targetRotZ - handRotZ) * 0.25;
+
+      // 클릭 애니메이션
+      clickAnim += ((isClicking ? 1 : 0) - clickAnim) * 0.82;
+
+      // 타격 포인트 계산 (손바닥 끝)
+      calculateHitPoint();
+
+      // HTML 손 업데이트
+      updateHandElement();
+
+      // 바퀴벌레
+      for (let i = cockroaches.length - 1; i >= 0; i--){
+        const r = cockroaches[i]; 
+        r.update(); 
+        r.display();
+        if (r.isDead && millis() - r.deathTime > 3000){ 
+          cockroaches.splice(i, 1); 
+          spawnCockroach(); 
+        }
+      }
+
+      // 피 파티클
+      for (let i = particles.length - 1; i >= 0; i--){
+        const p = particles[i]; 
+        p.update(); 
+        p.display();
+        if (p.isDead()) particles.splice(i, 1);
+      }
+    }
+
+    /* ============== 타격 포인트 계산 ============== */
+    function calculateHitPoint(){
+      if (!handImageLoaded) {
+        hitX = handX;
+        hitY = handY;
+        return;
+      }
+
+      const imgW = handElement.naturalWidth * HAND_SCALE;
+      const imgH = handElement.naturalHeight * HAND_SCALE;
+
+      // 손바닥 끝 위치 (이미지 중심에서 위쪽으로 이동)
+      // 손 이미지의 약 40% 위쪽이 손바닥 접촉점
+      const localOffsetY = -imgH * 0.40;
+      
+      // 회전 적용
+      const angle = handRotZ * 0.8;
+      const rotatedX = 0 * Math.cos(angle) - localOffsetY * Math.sin(angle);
+      const rotatedY = 0 * Math.sin(angle) + localOffsetY * Math.cos(angle);
+
+      // 스쿼시 효과 반영
+      const squashFactor = 1 - clickAnim * 0.10;
+
+      hitX = handX + rotatedX;
+      hitY = handY + rotatedY * squashFactor;
+    }
+
+    /* ============== HTML 손 업데이트 ============== */
+    function updateHandElement(){
+      if (!handElement || !handImageLoaded) return;
+
+      const scaleX = 1 + clickAnim * 0.06;
+      const scaleY = 1 - clickAnim * 0.10;
+      const rotDeg = handRotZ * 0.8 * (180 / Math.PI);
+
+      // 손 크기
+      const imgW = handElement.naturalWidth * HAND_SCALE;
+      const imgH = handElement.naturalHeight * HAND_SCALE;
+      
+      handElement.style.width = imgW + 'px';
+      handElement.style.height = imgH + 'px';
+      
+      // 중앙 정렬을 위한 위치 조정
+      handElement.style.left = (handX - imgW / 2) + 'px';
+      handElement.style.top = (handY - imgH / 2) + 'px';
+      
+      handElement.style.transform = `rotate(${rotDeg}deg) scale(${scaleX}, ${scaleY})`;
+    }
+
+    /* ============== 바퀴벌레 (PNG 이미지 사용) ============== */
+    class Cockroach{
+      constructor(){ 
+        this.spawn(); 
+        this.z = 0; 
+        this.size = random(80, 120); // 이미지 크기
+        this.rotation = 0; 
+        this.isDead = false; 
+        this.deathTime = 0;
+        this.legPhase = random(TWO_PI); 
+        this.wobble = 0;
+      }
+      
+      spawn(){
+        const side = floor(random(4));
+        if (side === 0){ this.x = -width/2 - 50;  this.y = random(-height/2, height/2); }
+        else if(side === 1){ this.x = width/2 + 50; this.y = random(-height/2, height/2); }
+        else if(side === 2){ this.x = random(-width/2, width/2); this.y = -height/2 - 50; }
+        else{ this.x = random(-width/2, width/2); this.y = height/2 + 50; }
+        const ang = atan2(random(-100, 100) - this.y, random(-100, 100) - this.x);
+        this.vx = cos(ang) * random(2.5, 4.5); 
+        this.vy = sin(ang) * random(2.5, 4.5); 
+        this.rotation = ang;
+      }
+      
+      update(){
+        if(this.isDead) return;
+        this.x += this.vx; 
+        this.y += this.vy;
+        this.legPhase += 0.25; 
+        
+        // 이동 방향으로 회전 업데이트 (PI를 더해서 반대 방향)
+        this.rotation = atan2(this.vy, this.vx) + PI;
+        this.wobble = sin(this.legPhase * 0.5) * 0.05;
+        
+        if (abs(this.x) > width/2 + 150 || abs(this.y) > height/2 + 150) this.spawn();
+      }
+      
+      display(){
+        push(); 
+        translate(this.x, this.y, this.z); 
+        
+        // 이동 방향으로 회전 (더듬이가 앞쪽을 향하도록)
+        rotateZ(this.rotation + this.wobble);
+        
+        if(this.isDead){ 
+          rotateX(PI); 
+          rotateY(sin(millis() * 0.002) * 0.3); 
+        }
+        
+        if (roachImgLoaded) {
+          // PNG 이미지 사용
+          noStroke();
+          texture(roachImg);
+          plane(this.size, this.size * (roachImg.height / roachImg.width));
+        } else {
+          // 폴백: 기본 타원 모양
+          fill(139, 90, 43);
+          noStroke();
+          ellipse(0, 0, this.size * 0.6, this.size * 0.4);
+        }
+        
+        pop();
+      }
+      
+      checkHit(hx, hy){ 
+        // 화면 좌표로 변환
+        const screenX = this.x + width/2;
+        const screenY = this.y + height/2;
+        const d = dist(screenX, screenY, hx, hy);
+        
+        // 히트박스 크기 (이미지 크기의 70%)
+        const hitboxSize = this.size * 0.7;
+        
+        return d < hitboxSize && !this.isDead; 
+      }
+      
+      kill(){
+        this.isDead = true; 
+        this.deathTime = millis(); 
+        this.vx = 0; 
+        this.vy = 0;
+        const N = floor(random(50, 80)); 
+        for(let i = 0; i < N; i++) particles.push(new BloodParticle(this.x, this.y, this.z));
+      }
+    }
+
+    /* ============== 피 파티클 ============== */
+    class BloodParticle{
+      constructor(x, y, z){
+        this.x = x; 
+        this.y = y; 
+        this.z = z + random(-10, 10);
+        const a = random(TWO_PI), sp = random(5, 14);
+        this.vx = cos(a) * sp; 
+        this.vy = sin(a) * sp; 
+        this.vz = random(-5, 2);
+        this.g = 0.45; 
+        this.f = 0.965; 
+        this.r = random(2, 7); 
+        this.life = 255; 
+        this.fade = random(1.4, 2.6);
+      }
+      
+      update(){ 
+        this.x += this.vx; 
+        this.y += this.vy; 
+        this.z += this.vz; 
+        this.vy += this.g; 
+        this.vx *= this.f; 
+        this.vz *= this.f; 
+        this.life -= this.fade; 
+      }
+      
+      display(){ 
+        push(); 
+        translate(this.x, this.y, this.z); 
+        noStroke(); 
+        fill(150, 0, 0, this.life); 
+        sphere(this.r); 
+        pop(); 
+      }
+      
+      isDead(){ return this.life <= 0; }
+    }
+
+    function spawnCockroach(){ cockroaches.push(new Cockroach()); }
+
+    /* ============== 입력 ============== */
+    function mouseMoved(){
+      targetX = mouseX; 
+      targetY = mouseY;
+    }
+    
+    function mousePressed(){
+      isClicking = true;
+
+      if (!handImageLoaded) return;
+
+      // 손바닥 영역 계산
+      const imgW = handElement.naturalWidth * HAND_SCALE;
+      const imgH = handElement.naturalHeight * HAND_SCALE;
+      
+      // 손바닥 영역 (이미지 하단 60% 영역)
+      const palmWidth = imgW * 0.6;   // 손바닥 너비
+      const palmHeight = imgH * 0.4;  // 손바닥 높이
+      
+      // 손바닥 중심 위치 (손 이미지 중심에서 약간 아래)
+      const palmCenterY = handY + imgH * 0.1;
+      
+      // 회전 적용
+      const angle = handRotZ * 0.8;
+      
+      // 모든 바퀴벌레 체크
+      let hitCount = 0;
+      
+      for (let r of cockroaches){
+        if (r.isDead) continue;
+        
+        const screenX = r.x + width/2;
+        const screenY = r.y + height/2;
+        
+        // 바퀴벌레 위치를 손의 로컬 좌표계로 변환 (회전 역변환)
+        const dx = screenX - handX;
+        const dy = screenY - palmCenterY;
+        
+        const localX = dx * Math.cos(-angle) - dy * Math.sin(-angle);
+        const localY = dx * Math.sin(-angle) + dy * Math.cos(-angle);
+        
+        // 타원형 손바닥 영역 체크 (회전된 타원)
+        const inPalm = (localX * localX) / (palmWidth * palmWidth / 4) + 
+                       (localY * localY) / (palmHeight * palmHeight / 4) < 1;
+        
+        if (inPalm && r.checkHit(screenX, screenY)){
+          r.kill();
+          hitCount++;
+          score++;
+        }
+      }
+      
+      if (hitCount > 0) {
+        document.getElementById('score').textContent = 'Cockroaches Caught: ' + score;
+      }
+    }
+    
+    function mouseReleased(){ 
+      isClicking = false; 
+    }
+  </script>
+</body>
+</html>
